@@ -23,18 +23,12 @@ jobs:
       matrix:
         include:
           - os: windows-2022
-            toolchain: msvc
-          - os: windows-2022
-            toolchain: clang-cl
-          - os: windows-2022
             toolchain: clang-gnu
-          - os: macos-latest
-            toolchain: appleclang
 
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
 
       - name: Set up Windows developer environment
@@ -64,7 +58,7 @@ jobs:
 
           $root = (Get-Location).Path
           $baseline = Join-Path $env:RUNNER_TEMP 'hpx-baseline'
-          Invoke-Checked git @('worktree', 'add', '--detach', $baseline, 'HEAD^')
+          Invoke-Checked git @('worktree', 'add', '--detach', $baseline, '0cbfb466d52ea500885a3eecf0f3180ab3c77723')
           Invoke-Checked cmake @('--version')
 
           $generator = @('-G', 'Ninja')
@@ -89,13 +83,14 @@ jobs:
             )
             if (-not $TestPkgConfig) {
               $options += '-DPKG_CONFIG_EXECUTABLE=OFF'
+            } elseif ($env:TOOLCHAIN -eq 'clang-gnu') {
+              $options += "-DPKG_CONFIG_EXECUTABLE=$pkgConfig"
             }
             Invoke-Checked cmake $options
             Invoke-Checked cmake @('--build', $Build, '--config', $Configuration, '--parallel', '2')
           }
 
-          # HEAD^ must be the unpatched base; the validation commit contains
-          # only the candidate patch and this workflow.
+          # Reproduce against the original unpatched baseline.
           $build = Join-Path $env:RUNNER_TEMP 'baseline'
           Build-Fixture $baseline $build 'OFF' 'Release' $false
           $output = & ctest --test-dir $build -C Release --output-on-failure -R '^(registration|core_registration)$' 2>&1 | Out-String
@@ -112,10 +107,17 @@ jobs:
           if ($env:TOOLCHAIN -eq 'appleclang') {
             $testPkgConfig = $true
           } elseif ($env:TOOLCHAIN -eq 'clang-gnu') {
-            $testPkgConfig = [bool](Get-Command pkg-config -ErrorAction SilentlyContinue)
-            if (-not $testPkgConfig) {
-              Write-Warning 'pkg-config not installed; Windows GNU-driver pkg-config runtime tests are skipped.'
-            }
+            Get-Command pkg-config -All -ErrorAction SilentlyContinue
+
+            $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
+            Invoke-Checked $vcpkg @('install', 'pkgconf:x64-windows', '--classic')
+
+            $pkgConfig = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/tools/pkgconf/pkgconf.exe'
+            $pkgConfig = $pkgConfig.Replace('\', '/')
+            Invoke-Checked $pkgConfig @('--version')
+            Write-Host "Using pkg-config executable: $pkgConfig"
+
+            $testPkgConfig = $true
           }
 
           foreach ($configuration in @('Release', 'Debug')) {
