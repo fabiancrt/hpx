@@ -61,6 +61,17 @@ set_tests_properties(
   install_archives PROPERTIES FIXTURES_SETUP installed_archives
 )
 
+set(generator_options)
+if(CMAKE_GENERATOR_PLATFORM)
+  list(APPEND generator_options --build-generator-platform
+       "${CMAKE_GENERATOR_PLATFORM}"
+  )
+endif()
+if(CMAKE_GENERATOR_TOOLSET)
+  list(APPEND generator_options --build-generator-toolset
+       "${CMAKE_GENERATOR_TOOLSET}"
+  )
+endif()
 set(cmake_options)
 if(CMAKE_CONFIGURATION_TYPES)
   list(APPEND cmake_options "-DCMAKE_CONFIGURATION_TYPES=$<CONFIG>")
@@ -71,7 +82,8 @@ add_test(
     "${CMAKE_CTEST_COMMAND}" --build-and-test
     "${CMAKE_CURRENT_SOURCE_DIR}/consumer"
     "${CMAKE_CURRENT_BINARY_DIR}/consumer" --build-generator
-    "${CMAKE_GENERATOR}" --build-config "$<CONFIG>" --build-options
+    "${CMAKE_GENERATOR}" ${generator_options} --build-config "$<CONFIG>"
+    --build-options
     "-DHPX_TARGETS_FILE=${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/cmake/HPXInternalTargets.cmake"
     "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
     "-DCMAKE_CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}"
@@ -85,7 +97,8 @@ set_tests_properties(
 # The raw linker flags generated for pkg-config must retain the registration
 # too, without loading the same archive twice.
 find_program(PKG_CONFIG_EXECUTABLE pkg-config)
-if(PKG_CONFIG_EXECUTABLE)
+# The pkg-config test invokes a compiler with GNU-style driver arguments.
+if(PKG_CONFIG_EXECUTABLE AND NOT MSVC)
   set(HPX_VERSION 1.0)
   set(HPX_COMPONENTS "")
   macro(hpx_handle_component_dependencies)

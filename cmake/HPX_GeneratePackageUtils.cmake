@@ -311,7 +311,8 @@ function(
   cflag_list
 )
 
-  if(pic_option)
+  # Clang targeting the MSVC ABI rejects -fPIC.
+  if(pic_option AND NOT (WIN32 AND NOT MINGW))
     set(_cflag_list "${_cflag_list} -fPIC")
   endif()
   set(_cflag_list
@@ -426,12 +427,33 @@ function(hpx_generate_pkgconfig_from_target target template is_build)
   # Whole-archive options are emitted before ordinary libraries by CMake.
   # Preserve that order in pkg-config, and use the installed archive path rather
   # than a build-tree target file for the installed .pc file.
-  string(
-    CONCAT whole_archive_pattern
-           "^\\$<HOST_LINK:SHELL:-Wl\\$<COMMA>--whole-archive "
-           "\"\\$<TARGET_FILE:\\$<TARGET_NAME:([^>]+)>>\" "
-           "-Wl\\$<COMMA>--no-whole-archive>$"
+  if(APPLE)
+    string(CONCAT whole_archive_pattern
+                  "^\\$<HOST_LINK:LINKER:SHELL:-force_load "
+                  "\"\\$<TARGET_FILE:\\$<TARGET_NAME:([^>]+)>>\">$"
+    )
+  elseif(
+    WIN32
+    AND NOT MINGW
+    AND MSVC
   )
+    string(CONCAT whole_archive_pattern
+                  "^\\$<HOST_LINK:LINKER:SHELL:\"/WHOLEARCHIVE:"
+                  "\\$<TARGET_FILE:\\$<TARGET_NAME:([^>]+)>>\">$"
+    )
+  elseif(WIN32 AND NOT MINGW)
+    string(CONCAT whole_archive_pattern
+                  "^\\$<HOST_LINK:SHELL:\"-Wl\\$<COMMA>/WHOLEARCHIVE:"
+                  "\\$<TARGET_FILE:\\$<TARGET_NAME:([^>]+)>>\">$"
+    )
+  else()
+    string(
+      CONCAT whole_archive_pattern
+             "^\\$<HOST_LINK:SHELL:-Wl\\$<COMMA>--whole-archive "
+             "\"\\$<TARGET_FILE:\\$<TARGET_NAME:([^>]+)>>\" "
+             "-Wl\\$<COMMA>--no-whole-archive>$"
+    )
+  endif()
   set(whole_archive_modules)
   foreach(option IN LISTS hpx_link_options)
     if(option MATCHES "${whole_archive_pattern}")
@@ -449,12 +471,28 @@ function(hpx_generate_pkgconfig_from_target target template is_build)
     # Remove ordinary occurrences collected from private link dependencies.
     # pkgconf can remove earlier occurrences of duplicate linker arguments.
     list(REMOVE_ITEM hpx_link_libraries "${module_archive}")
-    list(APPEND whole_archive_libraries "${module_archive}")
+    if(APPLE)
+      list(APPEND whole_archive_libraries "-Wl,-force_load,${module_archive}")
+    elseif(WIN32 AND NOT MINGW)
+      if(MSVC)
+        list(APPEND whole_archive_libraries "-WHOLEARCHIVE:${module_archive}")
+      else()
+        list(APPEND whole_archive_libraries
+             "-Wl,/WHOLEARCHIVE:${module_archive}"
+        )
+      endif()
+    else()
+      list(APPEND whole_archive_libraries "${module_archive}")
+    endif()
   endforeach()
   if(whole_archive_libraries)
-    list(PREPEND hpx_link_libraries "-Wl,--whole-archive"
-         ${whole_archive_libraries} "-Wl,--no-whole-archive"
-    )
+    if(APPLE OR (WIN32 AND NOT MINGW))
+      list(PREPEND hpx_link_libraries ${whole_archive_libraries})
+    else()
+      list(PREPEND hpx_link_libraries "-Wl,--whole-archive"
+           ${whole_archive_libraries} "-Wl,--no-whole-archive"
+      )
+    endif()
   endif()
 
   # Filter between install and build interface
