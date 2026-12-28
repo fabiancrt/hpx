@@ -1,4 +1,4 @@
-# Copyright (c) 2023-2024 The STE||AR-Group
+# Copyright (c) 2026 Fabian C.
 #
 # SPDX-License-Identifier: BSL-1.0
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
@@ -11,64 +11,49 @@ on:
     branches:
       - validation/static-registration-native
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
-  build:
+  registration:
     runs-on: windows-2022
 
     steps:
-    - uses: actions/checkout@v7
-    - uses: lukka/get-cmake@v4.5.2
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-    - name: Install dependencies
-      run: |
-        choco install ninja -y
-        md C:\projects
-        $client = new-object System.Net.WebClient
-        $client.DownloadFile("https://archives.boost.io/release/1.78.0/source/boost_1_78_0.7z","C:\projects\boost_1_78_0.7z")
-        7z x C:\projects\boost_1_78_0.7z -y -oC:\projects\boost
-        cd C:\projects\boost\boost_1_78_0
-        .\bootstrap.bat gcc
-        .\b2.exe `
-            link=shared `
-            variant=release `
-            architecture=x86 `
-            address-model=64 `
-            threading=multi `
-            --with-iostreams `
-            --build-type=complete `
-            install
-        $client.DownloadFile("https://download.open-mpi.org/release/hwloc/v2.8/hwloc-win64-build-2.8.0.zip","C:\projects\hwloc-win64-build-2.8.0.zip")
-        7z x C:\projects\hwloc-win64-build-2.8.0.zip -y -oC:\projects
-    - name: Configure
-      shell: bash
-      run: |
-          cmake . -Bbuild -G'Ninja' \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_CXX_COMPILER=g++ \
-              -DBOOST_ROOT="C:\Boost" \
-              -DHWLOC_ROOT="C:\projects\hwloc-win64-build-2.8.0" \
-              -DHPX_WITH_CXX_STANDARD=23 \
-              -DHPX_WITH_STATIC_LINKING=ON \
-              -DHPX_WITH_MALLOC=system \
-              -DHPX_WITH_FETCH_ASIO=ON \
-              -DHPX_WITH_PKGCONFIG=OFF \
-              -DHPX_WITH_TESTS_MAX_THREADS_PER_LOCALITY=2 \
-              -DHPX_WITH_EXAMPLES=ON \
-              -DHPX_WITH_TESTS=ON \
-              -DHPX_WITH_TESTS_UNIT=ON \
-              -DHPX_WITH_TESTS_EXAMPLES=ON \
-              -DHPX_WITH_DEPRECATION_WARNINGS=OFF \
-              -DHPX_WITH_MODULES_AS_STATIC_LIBRARIES=OFF
-    - name: Build
-      shell: bash
-      run: |
-          cmake --build build --config Release -- -j 2
+      - name: Validate registration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
 
-    - name: Static registration regression
-      shell: bash
-      run: |
-          cmake --build build --target tests.unit.build.static_module_linking tests.unit.build.static_object_module_linking -- -j 2
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
+          & $vcpkg install pkgconf:x64-windows --classic
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          $pkgconf = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/tools/pkgconf/pkgconf.exe'
+          $pkgconf = $pkgconf.Replace('\', '/')
+
+          & $pkgconf --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          foreach ($mode in @('OFF', 'ON')) {
+            $build = "build-mingw-registration-$mode"
+
+            cmake -S tests/unit/build/static_module_linking `
+              -B $build -G Ninja `
+              "-DHPX_SOURCE_DIR=$PWD" `
+              -DCMAKE_CXX_COMPILER=C:/mingw64/bin/g++.exe `
+              -DCMAKE_BUILD_TYPE=Release `
+              "-DHPX_WITH_MODULES_AS_STATIC_LIBRARIES=$mode" `
+              "-DPKG_CONFIG_EXECUTABLE=$pkgconf"
+
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+            cmake --build $build --parallel 2
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+            ctest --test-dir $build -C Release --output-on-failure --no-tests=error
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
