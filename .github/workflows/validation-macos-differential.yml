@@ -1,0 +1,77 @@
+# Copyright (c) 2026 Fabian C.
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+name: macOS static linking differential validation
+
+on:
+  push:
+    branches:
+      - validation/static-registration-macos-differential
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ matrix.variant }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            ref: 0cbfb466d52ea500885a3eecf0f3180ab3c77723
+          - variant: patched
+            ref: 7fb66e4ad965000b40ad1f18334a55032f385bdc
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          brew install --overwrite python-tk
+          brew install --overwrite boost hwloc gperftools ninja
+          brew upgrade cmake
+
+      - name: Configure
+        shell: bash
+        run: |
+          hwloc="$(brew --prefix hwloc)"
+
+          test -f "$hwloc/lib/libhwloc.dylib"
+
+          cmake -S . -B build -G Ninja \
+            -DHPX_WITH_STATIC_LINKING=ON \
+            -DHPX_WITH_MODULES_AS_STATIC_LIBRARIES=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DHPX_WITH_FETCH_ASIO=ON \
+            -DHPX_WITH_ASIO_TAG=asio-1-34-2 \
+            -DHPX_WITH_EXAMPLES=ON \
+            -DHPX_WITH_TESTS=ON \
+            -DHPX_WITH_SUPERVISION=ON \
+            -DHPX_WITH_TESTS_MAX_THREADS_PER_LOCALITY=3 \
+            -DHPX_WITH_VERIFY_LOCKS=ON \
+            -DHPX_WITH_VERIFY_LOCKS_BACKTRACE=OFF \
+            -DHPX_WITH_CHECK_MODULE_DEPENDENCIES=ON \
+            -DHPX_WITH_CONTRACTS=ON \
+            -DHPX_WITH_CONTRACTS_MODE=ENFORCE \
+            -DHPX_WITH_TESTS_COMMAND_LINE=--hpx:queuing=local-priority-fifo-double \
+            "-DHwloc_LIBRARY:FILEPATH=$hwloc/lib/libhwloc.dylib"
+
+          grep '^Hwloc_LIBRARY:' build/CMakeCache.txt
+
+      - name: Build representative failing targets
+        run: |
+          cmake --build build \
+            --target \
+              early_parcels_connecting_locality_worker \
+              partitioned_vector_adjacent_difference1_test \
+            --parallel 3 -- -k 0
