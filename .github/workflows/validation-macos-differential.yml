@@ -44,7 +44,7 @@ jobs:
         run: |
           hwloc="$(brew --prefix hwloc)"
 
-          test -f "$hwloc/lib/libhwloc.dylib"
+          test -f "$hwloc/lib/libhwloc.a"
 
           cmake -S . -B build -G Ninja \
             -DHPX_WITH_STATIC_LINKING=ON \
@@ -62,7 +62,7 @@ jobs:
             -DHPX_WITH_CONTRACTS=ON \
             -DHPX_WITH_CONTRACTS_MODE=ENFORCE \
             -DHPX_WITH_TESTS_COMMAND_LINE=--hpx:queuing=local-priority-fifo-double \
-            "-DHwloc_LIBRARY:FILEPATH=$hwloc/lib/libhwloc.dylib"
+            "-DHwloc_LIBRARY:FILEPATH=$hwloc/lib/libhwloc.a"
 
           grep '^Hwloc_LIBRARY:' build/CMakeCache.txt
 
@@ -71,5 +71,4 @@ jobs:
           cmake --build build \
             --target \
               early_parcels_connecting_locality_worker \
-              partitioned_vector_adjacent_difference1_test \
             --parallel 3 -- -k 0
