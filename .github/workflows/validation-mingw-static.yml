@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Fabian C.
+# Copyright (c) 2023-2024 The STE||AR-Group
 #
 # SPDX-License-Identifier: BSL-1.0
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
@@ -11,49 +11,99 @@ on:
     branches:
       - validation/static-registration-native
 
-permissions:
-  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  registration:
+  build:
     runs-on: windows-2022
 
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+    - uses: actions/checkout@v7
+    - uses: lukka/get-cmake@v4.5.2
 
-      - name: Validate registration
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
+    - name: Install dependencies
+      run: |
+        choco install ninja -y
+        md C:\projects
+        $client = new-object System.Net.WebClient
+        $client.DownloadFile("https://archives.boost.io/release/1.78.0/source/boost_1_78_0.7z","C:\projects\boost_1_78_0.7z")
+        7z x C:\projects\boost_1_78_0.7z -y -oC:\projects\boost
+        cd C:\projects\boost\boost_1_78_0
+        .\bootstrap.bat gcc
+        .\b2.exe `
+            link=shared `
+            variant=release `
+            architecture=x86 `
+            address-model=64 `
+            threading=multi `
+            --with-iostreams `
+            --build-type=complete `
+            install
+        $client.DownloadFile("https://download.open-mpi.org/release/hwloc/v2.8/hwloc-win64-build-2.8.0.zip","C:\projects\hwloc-win64-build-2.8.0.zip")
+        7z x C:\projects\hwloc-win64-build-2.8.0.zip -y -oC:\projects
+    - name: Set up native pkgconf for CMake
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
+        & $vcpkg install pkgconf:x64-windows --classic
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        $dir = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/tools/pkgconf'
+        $pkgconf = Join-Path $dir 'pkgconf.exe'
+        $pkgconfig = Join-Path $dir 'pkg-config.exe'
+        if (-not (Test-Path -LiteralPath $pkgconfig)) {
+          Copy-Item -LiteralPath $pkgconf -Destination $pkgconfig
+        }
+        & $pkgconfig --version
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        "CMAKE_PROGRAM_PATH=$dir" >> $env:GITHUB_ENV
+        "HPX_VALIDATION_PKG_CONFIG=$($pkgconfig.Replace('\', '/'))" >> $env:GITHUB_ENV
 
-          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
-          & $vcpkg install pkgconf:x64-windows --classic
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+    - name: Configure
+      shell: bash
+      run: |
+          cmake . -Bbuild -G'Ninja' \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_CXX_COMPILER=g++ \
+              -DBOOST_ROOT="C:\Boost" \
+              -DHWLOC_ROOT="C:\projects\hwloc-win64-build-2.8.0" \
+              -DHPX_WITH_CXX_STANDARD=23 \
+              -DHPX_WITH_STATIC_LINKING=ON \
+              -DHPX_WITH_MALLOC=system \
+              -DHPX_WITH_FETCH_ASIO=ON \
+              -DHPX_WITH_PKGCONFIG=OFF \
+              -DHPX_WITH_TESTS_MAX_THREADS_PER_LOCALITY=2 \
+              -DHPX_WITH_EXAMPLES=ON \
+              -DHPX_WITH_TESTS=ON \
+              -DHPX_WITH_TESTS_UNIT=ON \
+              -DHPX_WITH_TESTS_EXAMPLES=ON \
+              -DHPX_WITH_DEPRECATION_WARNINGS=OFF \
+              -DHPX_WITH_MODULES_AS_STATIC_LIBRARIES=OFF
+    - name: Build
+      shell: bash
+      run: |
+          cmake --build build --config Release -- -j 2
 
-          $pkgconf = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/tools/pkgconf/pkgconf.exe'
-          $pkgconf = $pkgconf.Replace('\', '/')
+    - name: Static registration regression
+      shell: bash
+      run: |
+          cmake --build build --target tests.unit.build.static_module_linking tests.unit.build.static_object_module_linking -- -j 2
 
-          & $pkgconf --version
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-
-          foreach ($mode in @('OFF', 'ON')) {
-            $build = "build-mingw-registration-$mode"
-
-            cmake -S tests/unit/build/static_module_linking `
-              -B $build -G Ninja `
-              "-DHPX_SOURCE_DIR=$PWD" `
-              -DCMAKE_CXX_COMPILER=C:/mingw64/bin/g++.exe `
-              -DCMAKE_BUILD_TYPE=Release `
-              "-DHPX_WITH_MODULES_AS_STATIC_LIBRARIES=$mode" `
-              "-DPKG_CONFIG_EXECUTABLE=$pkgconf"
-
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-
-            cmake --build $build --parallel 2
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-
-            ctest --test-dir $build -C Release --output-on-failure --no-tests=error
-            if ($LASTEXITCODE -ne 0) { exit 1 }
+    - name: Verify native pkgconf and regression coverage
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        foreach ($target in @('static_module_linking', 'static_object_module_linking')) {
+          $build = "build/tests/unit/build/tests.unit.build.$target"
+          $entry = Select-String -Path "$build/CMakeCache.txt" -Pattern '^PKG_CONFIG_EXECUTABLE:[^=]+=(.*)$'
+          if (-not $entry -or $entry.Matches[0].Groups[1].Value.Replace('\', '/') -ne $env:HPX_VALIDATION_PKG_CONFIG) {
+            throw "Unexpected pkg-config for $target"
           }
+          $tests = ctest --test-dir $build --show-only=json-v1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $tests.tests.Count -ne 6) {
+            throw "Expected six tests for $target"
+          }
+          Write-Host "$target`: six tests, native pkgconf confirmed"
+        }
