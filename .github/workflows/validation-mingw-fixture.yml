@@ -1,0 +1,59 @@
+# Copyright (c) 2026 Fabian C.
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+name: MinGW static registration validation
+
+on:
+  push:
+    branches:
+      - validation/static-registration-mingw-retry
+
+permissions:
+  contents: read
+
+jobs:
+  registration:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate registration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
+          & $vcpkg install pkgconf:x64-windows --classic
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          $pkgconf = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/tools/pkgconf/pkgconf.exe'
+          $pkgconf = $pkgconf.Replace('\', '/')
+
+          & $pkgconf --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          foreach ($mode in @('OFF', 'ON')) {
+            $build = "build-mingw-registration-$mode"
+
+            cmake -S tests/unit/build/static_module_linking `
+              -B $build -G Ninja `
+              "-DHPX_SOURCE_DIR=$PWD" `
+              -DCMAKE_CXX_COMPILER=C:/mingw64/bin/g++.exe `
+              -DCMAKE_BUILD_TYPE=Release `
+              "-DHPX_WITH_MODULES_AS_STATIC_LIBRARIES=$mode" `
+              "-DPKG_CONFIG_EXECUTABLE=$pkgconf"
+
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+            cmake --build $build --parallel 2
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+            ctest --test-dir $build -C Release --output-on-failure --no-tests=error
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
