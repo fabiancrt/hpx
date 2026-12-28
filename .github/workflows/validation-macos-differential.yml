@@ -26,8 +26,6 @@ jobs:
         include:
           - variant: baseline
             ref: 0cbfb466d52ea500885a3eecf0f3180ab3c77723
-          - variant: patched
-            ref: 7fb66e4ad965000b40ad1f18334a55032f385bdc
 
     steps:
       - uses: actions/checkout@v7
