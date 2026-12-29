@@ -1,103 +1,72 @@
-# Copyright (c) 2026 Mohammad Izaan
+# Copyright (c) 2026 Fabian C.
 #
 # SPDX-License-Identifier: BSL-1.0
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-name: Windows static disk A/B
+name: Windows static non-incremental validation
 
 on:
   push:
     branches:
       - validation/windows-static-disk-ab
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
-  build:
-    name: ${{ matrix.variant }}
+  regression:
     runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: baseline
-            ref: d698d200a69e1835a5a3b781ec083ad7ee02db82
-          - variant: patched
-            ref: a6d7122d99de5d25507830e274852247be772f26
+    timeout-minutes: 15
 
     steps:
     - uses: actions/checkout@v7
       with:
-        ref: ${{ matrix.ref }}
+        ref: a6d7122d99de5d25507830e274852247be772f26
         persist-credentials: false
+
     - uses: lukka/get-cmake@v4.5.2
 
-    - name: Install dependencies
-      uses: ./.github/actions/setup-vcpkg
-    - name: Configure
+    - name: Validate incremental and non-incremental registration
       shell: bash
       run: |
-          cmake . -Bbuild -G'Visual Studio 17 2022' \
-              -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_TOOLCHAIN_FILE='C:/projects/vcpkg/scripts/buildsystems/vcpkg.cmake' \
-              -DHPX_WITH_STATIC_LINKING=ON \
-              -DHPX_WITH_FETCH_ASIO=ON \
-              -DHPX_WITH_ASIO_TAG=asio-1-34-2 \
-              -DHPX_WITH_EXAMPLES=ON \
-              -DHPX_WITH_TESTS=ON \
-              -DHPX_WITH_TASK_SIZE_DEFAULT_PARAMETERS=OFF \
-              -DHPX_WITH_SUSPENDING_FORK_JOIN_EXECUTOR_AS_DEFAULT=OFF \
-              -DHPX_WITH_TESTS_EXAMPLES=ON \
-              -DHPX_WITH_TESTS_UNIT=ON \
-              -DHPX_WITH_SUPERVISION=ON \
-              -DHPX_WITH_DEPRECATION_WARNINGS=OFF \
-              -DHPX_WITH_TESTS_MAX_THREADS_PER_LOCALITY=2 \
-              -DHPX_COROUTINES_WITH_SWAP_CONTEXT_EMULATION=ON \
-              -DHPX_WITH_VERIFY_LOCKS=ON \
-              -DHPX_WITH_VERIFY_LOCKS_BACKTRACE=ON \
-              -DHPX_WITH_CHECK_MODULE_DEPENDENCIES=On \
-              -DHPX_WITH_CXX_MODULES=ON \
-              -DHPX_WITH_DATAPAR=On \
-              -DHPX_WITH_DATAPAR_BACKEND=EMULATE
-    - name: Disk space before build
-      shell: pwsh
-      run: |
-        Get-PSDrive -PSProvider FileSystem |
-          Select-Object Name, Used, Free |
-          Format-Table -AutoSize
+        set -euo pipefail
 
-    - name: Build
-      shell: bash
-      run: |
-          cmake --build build --config Debug \
-            --target ALL_BUILD \
-            -- -maxcpucount:2 -verbosity:minimal -nologo
-          cmake --build build --config Debug \
-            --target autolink_test auto_wrap_main_test \
-            -- -maxcpucount:2 -verbosity:minimal -nologo
+        for variant in incremental nonincremental; do
+          for mode in OFF ON; do
+            build="fixture-$variant-$mode"
+            flags=()
 
-    - name: Disk space and build artifacts
-      if: always()
-      shell: pwsh
-      run: |
-        Get-PSDrive -PSProvider FileSystem |
-          Select-Object Name, Used, Free |
-          Format-Table -AutoSize
+            if [[ "$variant" == nonincremental ]]; then
+              flags+=('-DCMAKE_EXE_LINKER_FLAGS_DEBUG=-DEBUG -INCREMENTAL:NO')
+            fi
 
-        if (Test-Path build) {
-          $files = Get-ChildItem build -Recurse -File -ErrorAction SilentlyContinue
-          $total = ($files | Measure-Object Length -Sum).Sum
-          Write-Host "Total build bytes: $total"
+            cmake -S tests/unit/build/static_module_linking -B "$build" \
+              -G 'Visual Studio 17 2022' -A x64 \
+              -DHPX_SOURCE_DIR="$(pwd -W)" \
+              -DCMAKE_CONFIGURATION_TYPES=Debug \
+              -DHPX_WITH_MODULES_AS_STATIC_LIBRARIES="$mode" "${flags[@]}"
 
-          $files | Group-Object Extension | ForEach-Object {
-            [PSCustomObject]@{
-              Extension = $_.Name
-              Count = $_.Count
-              Bytes = ($_.Group | Measure-Object Length -Sum).Sum
-            }
-          } | Sort-Object Bytes -Descending | Select-Object -First 15 |
-            Format-Table -AutoSize
-        }
+            cmake --build "$build" --config Debug --parallel 2
+
+            for target in regression core_regression; do
+              project="$build/$target.vcxproj"
+
+              pdb=$(find "$build" -iname "$target.pdb" -print -quit)
+              ilk=$(find "$build" -iname "$target.ilk" -print -quit)
+
+              test -s "$pdb"
+
+              if [[ "$variant" == nonincremental ]]; then
+                grep -Eq '<LinkIncremental[^>]*>false</LinkIncremental>' "$project"
+                test -z "$ilk"
+              else
+                grep -Eq '<LinkIncremental[^>]*>true</LinkIncremental>' "$project"
+                test -s "$ilk"
+              fi
+            done
+
+            ctest --test-dir "$build" -C Debug \
+              --output-on-failure --no-tests=error
+          done
+        done
